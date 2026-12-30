@@ -1,0 +1,455 @@
+[
+  {
+    "updatedAt": "2026-12-30T13:51:52.690Z",
+    "createdAt": "2026-12-29T17:11:20.616Z",
+    "id": "N0mxkqT3eKr3AS3F",
+    "name": "01 - Inbound Lead Enrichment & Router",
+    "description": null,
+    "active": true,
+    "isArchived": false,
+    "nodes": [
+      {
+        "parameters": {
+          "httpMethod": "POST",
+          "path": "inbound-lead",
+          "options": {}
+        },
+        "type": "n8n-nodes-base.webhook",
+        "typeVersion": 2.3,
+        "position": [
+          0,
+          0
+        ],
+        "id": "5aaaa888-8088-4d4f-b4e7-eb124e42bd50",
+        "name": "Webhook",
+        "webhookId": "4cc5692f-8257-4dcf-8a04-5a9bd172a73e"
+      },
+      {
+        "parameters": {
+          "jsCode": "const incoming = $input.first().json;\n// Webhook POST JSON lives under `.body`; fallback handles direct manual test objects\nconst raw = incoming.body && typeof incoming.body === 'object' ? incoming.body : incoming;\n\n// Support both flat website forms and Meta Lead Ads `field_data` arrays\nlet data = { ...raw };\nif (Array.isArray(raw.field_data)) {\n  data = {};\n  for (const field of raw.field_data) {\n    if (field?.name && Array.isArray(field.values) && field.values.length > 0) {\n      data[field.name] = field.values[0];\n    }\n  }\n  data.source = raw.source || 'meta_lead_ads';\n}\n\n// Normalize email (prevents uppercase/whitespace duplicates from slipping past dedup)\nconst rawEmail = String(data.email ?? '').trim().toLowerCase();\nconst emailRegex = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;\nif (!emailRegex.test(rawEmail)) {\n  throw new Error(`Invalid or missing email in payload: \"${rawEmail}\"`);\n}\n\n// Normalize phone (strip spaces/dashes/brackets, keep leading '+' if provided)\nconst rawPhone = String(data.phone ?? data.phone_number ?? '').trim();\nconst normalizedPhone = rawPhone\n  ? (rawPhone.startsWith('+') ? '+' : '') + rawPhone.replace(/\\D/g, '')\n  : null;\n\nconst fullName = String(data.full_name ?? data.name ?? '')\n  .trim()\n  .replace(/\\s+/g, ' ') || 'Unknown';\n\nconst message = String(data.message ?? data.inquiry ?? '').trim();\nconst source = String(data.source ?? '').trim().toLowerCase() || 'website_form';\n\nreturn [\n  {\n    json: {\n      email: rawEmail,\n      phone: normalizedPhone,\n      full_name: fullName,\n      message,\n      source,\n      raw_payload: raw,\n    },\n  },\n];"
+        },
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          224,
+          0
+        ],
+        "id": "07c22a3d-84e8-4b60-828f-452535061084",
+        "name": "Validate & Normalize"
+      },
+      {
+        "parameters": {
+          "operation": "executeQuery",
+          "query": "SELECT id, email FROM leads WHERE email = $1 LIMIT 1;",
+          "options": {
+            "queryReplacement": "={{ $json.email }}"
+          }
+        },
+        "type": "n8n-nodes-base.postgres",
+        "typeVersion": 2.9,
+        "position": [
+          448,
+          0
+        ],
+        "id": "a87919df-e92f-443b-90d6-a299e552abc2",
+        "name": "Check Duplicate",
+        "alwaysOutputData": true,
+        "retryOnFail": true,
+        "waitBetweenTries": 2000,
+        "credentials": {
+          "postgres": {
+            "id": "2xGSfE3hZUjnwcBA",
+            "name": "Postgres account"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 4
+            },
+            "conditions": [
+              {
+                "id": "83789f14-dfd6-4dd0-acfe-5b3ce0d3693e",
+                "leftValue": "={{ $json.id }}",
+                "rightValue": "",
+                "operator": {
+                  "type": "number",
+                  "operation": "notExists",
+                  "singleValue": true
+                }
+              }
+            ],
+            "combinator": "and"
+          },
+          "options": {}
+        },
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.4,
+        "position": [
+          672,
+          0
+        ],
+        "id": "774940ae-fe03-431c-89d9-5ae9da26816d",
+        "name": "Is New Lead?"
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+          "authentication": "genericCredentialType",
+          "genericAuthType": "httpHeaderAuth",
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({\n  system_instruction: {\n    parts: [{\n      text: \"You are an inbound sales triage assistant for an automation agency. Analyze the lead and return ONLY JSON matching the schema. Scoring rules: High = explicit budget, urgent timeline, or clear business buying intent; Medium = legitimate business inquiry missing scope/budget/timeline; Low = vague, spam, student/personal, or vendor pitch.\"\n    }]\n  },\n  contents: [{\n    role: \"user\",\n    parts: [{\n      text: `Name: ${$('Validate & Normalize').first().json.full_name}\\nEmail: ${$('Validate & Normalize').first().json.email}\\nSource: ${$('Validate & Normalize').first().json.source}\\nMessage: ${$('Validate & Normalize').first().json.message}`\n    }]\n  }],\n  generationConfig: {\n    responseMimeType: \"application/json\",\n    responseSchema: {\n      type: \"OBJECT\",\n      properties: {\n        intent: { type: \"STRING\", description: \"Short 3-6 word summary of what the lead wants\" },\n        priority: { type: \"STRING\", enum: [\"High\", \"Medium\", \"Low\"] },\n        draft_reply: { type: \"STRING\", description: \"Concise, personalized 2-4 sentence email reply suggesting a brief discovery call\" }\n      },\n      required: [\"intent\", \"priority\", \"draft_reply\"]\n    }\n  }\n}) }}",
+          "options": {}
+        },
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.5,
+        "position": [
+          896,
+          -96
+        ],
+        "id": "2bc8e8be-73c5-41c0-a3b4-8cf1f042ca85",
+        "name": "Enrich Lead with Gemini",
+        "retryOnFail": true,
+        "waitBetweenTries": 2000,
+        "credentials": {
+          "httpHeaderAuth": {
+            "id": "Uo6B2emlLzLbUdfP",
+            "name": "Gemini API Key"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "jsCode": "const lead = $('Validate & Normalize').first().json;\nconst rawText = $input.first().json?.candidates?.[0]?.content?.parts?.[0]?.text;\n\nif (!rawText) {\n  throw new Error('Gemini returned an empty response payload');\n}\n\nconst enriched = JSON.parse(rawText);\nconst allowedPriorities = ['High', 'Medium', 'Low'];\n\nif (!allowedPriorities.includes(enriched.priority)) {\n  throw new Error(`Unexpected priority value from LLM: \"${enriched.priority}\"`);\n}\n\n// Keys match the exact column names of the Neon `leads` table\nreturn [\n  {\n    json: {\n      email: lead.email,\n      phone: lead.phone,\n      full_name: lead.full_name,\n      source: lead.source,\n      intent: enriched.intent,\n      priority: enriched.priority,\n      draft_reply: enriched.draft_reply,\n      raw_payload: lead.raw_payload,\n    },\n  },\n];"
+        },
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          1120,
+          -96
+        ],
+        "id": "187b2b4a-9145-4810-8ac6-19ad528ddf0a",
+        "name": "Parse & Merge Enrichment"
+      },
+      {
+        "parameters": {
+          "schema": {
+            "__rl": true,
+            "mode": "list",
+            "value": "public"
+          },
+          "table": {
+            "__rl": true,
+            "value": "leads",
+            "mode": "list",
+            "cachedResultName": "leads"
+          },
+          "columns": {
+            "mappingMode": "autoMapInputData",
+            "value": {},
+            "matchingColumns": [
+              "id"
+            ],
+            "schema": [
+              {
+                "id": "id",
+                "displayName": "id",
+                "required": false,
+                "defaultMatch": true,
+                "display": true,
+                "type": "number",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "email",
+                "displayName": "email",
+                "required": true,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "phone",
+                "displayName": "phone",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "full_name",
+                "displayName": "full_name",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "source",
+                "displayName": "source",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "intent",
+                "displayName": "intent",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "priority",
+                "displayName": "priority",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "draft_reply",
+                "displayName": "draft_reply",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "raw_payload",
+                "displayName": "raw_payload",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "object",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "created_at",
+                "displayName": "created_at",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "dateTime",
+                "canBeUsedToMatch": true,
+                "removed": false
+              }
+            ],
+            "attemptToConvertTypes": false,
+            "convertFieldsToString": false
+          },
+          "options": {}
+        },
+        "type": "n8n-nodes-base.postgres",
+        "typeVersion": 2.9,
+        "position": [
+          1344,
+          -96
+        ],
+        "id": "3cdf327a-1b69-48a2-89d7-3333d21212af",
+        "name": "Insert Lead",
+        "retryOnFail": true,
+        "waitBetweenTries": 2000,
+        "credentials": {
+          "postgres": {
+            "id": "2xGSfE3hZUjnwcBA",
+            "name": "Postgres account"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 4
+            },
+            "conditions": [
+              {
+                "id": "efb6047a-d0f3-48a7-ae14-2671d3b37d79",
+                "leftValue": "={{ $('Parse & Merge Enrichment').first().json.priority }}",
+                "rightValue": "High",
+                "operator": {
+                  "type": "string",
+                  "operation": "equals"
+                }
+              }
+            ],
+            "combinator": "and"
+          },
+          "options": {}
+        },
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.4,
+        "position": [
+          1568,
+          -96
+        ],
+        "id": "1ea7ccb9-4a13-438a-a04f-ad604647fc67",
+        "name": "Is High Priority?"
+      },
+      {
+        "parameters": {
+          "authentication": "webhook",
+          "content": "=**High-Priority Inbound Lead**\n**Name:** {{ $('Parse & Merge Enrichment').first().json.full_name }}\n**Email:** {{ $('Parse & Merge Enrichment').first().json.email }}\n**Phone:** {{ $('Parse & Merge Enrichment').first().json.phone || 'N/A' }}\n**Source:** {{ $('Parse & Merge Enrichment').first().json.source }}\n**Intent:** {{ $('Parse & Merge Enrichment').first().json.intent }}\n**Suggested Reply:**\n> {{ $('Parse & Merge Enrichment').first().json.draft_reply }}",
+          "options": {}
+        },
+        "type": "n8n-nodes-base.discord",
+        "typeVersion": 2.1,
+        "position": [
+          1792,
+          -192
+        ],
+        "id": "1d98623a-ebde-4f7c-b2ea-fbe8936f8e32",
+        "name": "Alert High-Priority Lead",
+        "webhookId": "db1d362f-7d1e-47f8-aedd-d785090a9fbc",
+        "credentials": {
+          "discordWebhookApi": {
+            "id": "5mXGIRg88Ob8fdAh",
+            "name": "Discord Webhook account"
+          }
+        }
+      }
+    ],
+    "connections": {
+      "Webhook": {
+        "main": [
+          [
+            {
+              "node": "Validate & Normalize",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Validate & Normalize": {
+        "main": [
+          [
+            {
+              "node": "Check Duplicate",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Check Duplicate": {
+        "main": [
+          [
+            {
+              "node": "Is New Lead?",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Is New Lead?": {
+        "main": [
+          [
+            {
+              "node": "Enrich Lead with Gemini",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Enrich Lead with Gemini": {
+        "main": [
+          [
+            {
+              "node": "Parse & Merge Enrichment",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Parse & Merge Enrichment": {
+        "main": [
+          [
+            {
+              "node": "Insert Lead",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Insert Lead": {
+        "main": [
+          [
+            {
+              "node": "Is High Priority?",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Is High Priority?": {
+        "main": [
+          [
+            {
+              "node": "Alert High-Priority Lead",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      }
+    },
+    "settings": {
+      "executionOrder": "v1",
+      "binaryMode": "separate",
+      "availableInMCP": true,
+      "timeSavedMode": "fixed",
+      "errorWorkflow": "U2JJ7NwLXH7ikT6m",
+      "callerPolicy": "workflowsFromSameOwner"
+    },
+    "staticData": null,
+    "meta": {
+      "templateCredsSetupCompleted": true
+    },
+    "nodeGroups": [],
+    "pinData": {},
+    "versionId": "d1f88a03-7c59-4fba-bcbd-845cfed7db55",
+    "activeVersionId": "d1f88a03-7c59-4fba-bcbd-845cfed7db55",
+    "versionCounter": 65,
+    "triggerCount": 1,
+    "sourceWorkflowId": null,
+    "tags": [],
+    "versionMetadata": {
+      "name": "v1",
+      "description": ""
+    }
+  }
+]

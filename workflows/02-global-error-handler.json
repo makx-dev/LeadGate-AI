@@ -1,0 +1,218 @@
+[
+  {
+    "updatedAt": "2026-12-30T13:42:27.743Z",
+    "createdAt": "2026-12-30T13:28:24.181Z",
+    "id": "U2JJ7NwLXH7ikT6m",
+    "name": "02 - Global Error Handler",
+    "description": null,
+    "active": true,
+    "isArchived": false,
+    "nodes": [
+      {
+        "parameters": {},
+        "type": "n8n-nodes-base.errorTrigger",
+        "typeVersion": 1,
+        "position": [
+          0,
+          0
+        ],
+        "id": "4ec7ee9a-2935-416d-b9c1-5e89d3d18987",
+        "name": "Error Trigger"
+      },
+      {
+        "parameters": {
+          "jsCode": "const err = $input.first().json;\n\nreturn [\n  {\n    json: {\n      workflow_name: err.workflow?.name || 'Unknown Workflow',\n      failed_node: err.execution?.lastNodeExecuted || 'Unknown Node',\n      error_message: err.execution?.error?.message || 'Unknown error',\n      raw_payload: err,\n    },\n  },\n];"
+        },
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          224,
+          0
+        ],
+        "id": "c0eb7104-770a-4565-9024-66313186bf24",
+        "name": "Format Error Payload"
+      },
+      {
+        "parameters": {
+          "schema": {
+            "__rl": true,
+            "mode": "list",
+            "value": "public"
+          },
+          "table": {
+            "__rl": true,
+            "value": "error_logs",
+            "mode": "list",
+            "cachedResultName": "error_logs"
+          },
+          "columns": {
+            "mappingMode": "autoMapInputData",
+            "value": {},
+            "matchingColumns": [
+              "id"
+            ],
+            "schema": [
+              {
+                "id": "id",
+                "displayName": "id",
+                "required": false,
+                "defaultMatch": true,
+                "display": true,
+                "type": "number",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "workflow_name",
+                "displayName": "workflow_name",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "failed_node",
+                "displayName": "failed_node",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "error_message",
+                "displayName": "error_message",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "raw_payload",
+                "displayName": "raw_payload",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "object",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "created_at",
+                "displayName": "created_at",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "dateTime",
+                "canBeUsedToMatch": true,
+                "removed": false
+              }
+            ],
+            "attemptToConvertTypes": false,
+            "convertFieldsToString": false
+          },
+          "options": {}
+        },
+        "type": "n8n-nodes-base.postgres",
+        "typeVersion": 2.9,
+        "position": [
+          448,
+          0
+        ],
+        "id": "39dc14b1-3912-485e-b869-7907c4af751e",
+        "name": "Log Error to DB",
+        "retryOnFail": true,
+        "waitBetweenTries": 2000,
+        "credentials": {
+          "postgres": {
+            "id": "2xGSfE3hZUjnwcBA",
+            "name": "Postgres account"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "authentication": "webhook",
+          "content": "=**Workflow Execution Failed**\n**Workflow:** {{ $('Format Error Payload').first().json.workflow_name }}\n**Failed Node:** {{ $('Format Error Payload').first().json.failed_node }}\n**Error:** `{{ $('Format Error Payload').first().json.error_message }}`",
+          "options": {}
+        },
+        "type": "n8n-nodes-base.discord",
+        "typeVersion": 2.1,
+        "position": [
+          672,
+          0
+        ],
+        "id": "49a93228-7fbd-4b3e-992a-5ca4479263fe",
+        "name": "Alert Workflow Error",
+        "webhookId": "2b4be818-142c-44fc-91bb-3564e02924ff",
+        "credentials": {
+          "discordWebhookApi": {
+            "id": "5mXGIRg88Ob8fdAh",
+            "name": "Discord Webhook account"
+          }
+        }
+      }
+    ],
+    "connections": {
+      "Error Trigger": {
+        "main": [
+          [
+            {
+              "node": "Format Error Payload",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Format Error Payload": {
+        "main": [
+          [
+            {
+              "node": "Log Error to DB",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Log Error to DB": {
+        "main": [
+          [
+            {
+              "node": "Alert Workflow Error",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      }
+    },
+    "settings": {
+      "executionOrder": "v1",
+      "binaryMode": "separate",
+      "availableInMCP": true
+    },
+    "staticData": null,
+    "meta": {
+      "templateCredsSetupCompleted": true
+    },
+    "nodeGroups": [],
+    "pinData": {},
+    "versionId": "ff8d01bf-78b3-4009-bf09-501f91f067b6",
+    "activeVersionId": "ff8d01bf-78b3-4009-bf09-501f91f067b6",
+    "versionCounter": 21,
+    "triggerCount": 0,
+    "sourceWorkflowId": null,
+    "tags": [],
+    "versionMetadata": {
+      "name": "v1",
+      "description": ""
+    }
+  }
+]
